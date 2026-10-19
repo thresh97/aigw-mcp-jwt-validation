@@ -1,0 +1,108 @@
+# aigw-mcp-jwt-validation
+
+An MCP integration in the AIRS AI Gateway can check a user's JWT per server: a `jwt_validation` block (JWKS or token introspection, required claims, claim values) in the integration's `configurations`, set through SCM. It can also pass the user's identity to the upstream (`user_identity_forwarding`). On the hybrid gateway (2.27.0, unified mode, tested 2026-10-14 with Keycloak) this works as configured. It is not the same check as the gateway's own authentication, and it differs from the Portkey docs in three places: introspection posts form-encoded, `jwt_header` is unsigned unless the gateway has a signing key, and the signed token has no audience.
+
+> **Disclaimer:** Personal test notes. Not an official Palo Alto Networks or Portkey statement, and no support. Behavior may change in later releases.
+
+## How to recognize it
+
+- `initialize` on an MCP server fails with HTTP 401 and a JSON body such as `{"error":"unauthorized","error_description":"Invalid claims: groups"}`, `Missing Authorization header` or `Token is not active`. That is the server's `jwt_validation`, not gateway authentication: a gateway auth failure reads `The access token is invalid or has expired` or `JWT verification failed`.
+- The client authenticates to the gateway with its IdP JWT in `x-portkey-api-key`, and a server still answers `Missing Authorization header`: by default `jwt_validation` reads `Authorization`, a different header.
+- With introspection configured, every token is rejected (`Token is not active`) while the IdP logs that the introspecting client is not in the token's audience.
+- The upstream expects a signed `X-User-JWT` and gets plain JSON.
+
+## Workaround
+
+Nothing is broken; configure around the differences:
+
+- **One header for both checks:** set `jwt_validation.headerKey: "x-portkey-api-key"`, so the JWT the client authenticates with is the one the server checks. Otherwise a client can authenticate as one identity and pass another in `Authorization` (both are accepted). With that headerKey, the server accepts JWTs only: a service key fails `Invalid JWT format`.
+- **Audience:** gateway authentication doesn't check `aud`. To restrict a server to tokens meant for it, add `claimValues.aud {values: <audience>, matchType: contains}`.
+- **Introspection:** the introspecting client must be in the token's audience (Keycloak), and the endpoint must accept form-encoded requests. A revoked token stays valid for up to `introspectCacheMaxAge` seconds.
+- **Signed identity for the upstream:** `jwt_header` is signed only when the gateway has `JWT_PRIVATE_KEY` (PKCS#8 PEM) in its environment, a gateway-wide setting. The upstream then verifies it against `<gateway>/.well-known/jwks.json`. The token has no `aud`, server or workspace claim, so a token issued for one server is accepted by any upstream that trusts the same gateway, within its 5 minutes. Where the upstream needs to authorize per user itself, forward the user's own token with `method: bearer` and let the upstream check its audience and claims.
+
+Example `configurations` (Keycloak realm `<realm-url>`; the static header is the upstream's own credential):
+
+```json
+{
+  "headers": {"x-mcp-token": "<upstream token>"},
+  "jwt_validation": {
+    "jwksUri": "<realm-url>/protocol/openid-connect/certs",
+    "algorithms": ["RS256"],
+    "headerKey": "x-portkey-api-key",
+    "requiredClaims": ["sub"],
+    "claimValues": {
+      "iss": {"values": "<realm-url>", "matchType": "exact"},
+      "groups": {"values": ["eng-l1"], "matchType": "contains"}
+    }
+  },
+  "user_identity_forwarding": {"method": "claims_header", "include_claims": ["sub", "azp", "groups"]}
+}
+```
+
+Set it with `airs-cli aigateway mcp integrations update <integration id> --file <file>` (body `{"configurations": {...}}`). Changes reach the hybrid gateway in about 35 to 75 seconds.
+
+## Setup used
+
+- Hybrid gateway 2.27.0, Helm chart airs-gw-1.2.0, `SERVER_MODE=unified`; gateway authentication by the organisation's JWKS (the same Keycloak realm), so a client can use its IdP JWT as `x-portkey-api-key`.
+- Keycloak 26.7.5, client-credentials tokens: two clients with different `azp`, and test clients with a `groups` claim.
+- Upstream: an MCP server whose `whoami` tool returns the request headers it received (the probe server in article `aigw-byo-guardrail`, `mcp/server.py`).
+- Driver: [`probe.sh`](probe.sh), one fresh MCP session per case (initialize, notifications/initialized, tools/call `whoami`). The integration's configuration was replaced between runs.
+
+## Findings
+
+Tested 2026-10-14 against hybrid gateway 2.27.0 (chart airs-gw-1.2.0, unified mode) with Keycloak 26.7.5. Not tested on SaaS.
+
+### Storage and delivery
+
+- SCM stores `jwt_validation` and `user_identity_forwarding` as sent. `integrations get` returns them, including `introspectClientSecret` in clear text.
+- A change reaches the gateway in about 35 to 75 seconds, without a re-save of anything else.
+
+### Validation
+
+| Case | Result |
+|---|---|
+| No JWT | 401 `Missing Authorization header` |
+| Not a JWT | 401 `Invalid JWT format: Invalid JWT` |
+| Tampered signature | 401 `signature verification failed` |
+| Valid, with or without `Bearer ` | 200 |
+| `claimValues.azp exact`, other client's token | 401 `Invalid claims: azp` |
+| `claimValues.groups contains eng-l1`, user without the group / without a `groups` claim | 401 `Invalid claims: groups` / `Invalid claims: groups (missing)` |
+| Same, user in `eng-l10` | 401: `contains` is array membership, not a substring match |
+| `headerKey: x-idp-token`, token in `Authorization` | 401 `Missing x-idp-token header` |
+| `maxTokenAge: 10`, token 20 s old | 401 `"iat" claim timestamp check failed (too far in the past)` |
+| `claimValues.aud contains <aud>`, token without `aud` | 401 `Invalid claims: aud (missing)` |
+
+- Failures come on `initialize`, so the client never gets a session.
+- Gateway authentication runs first: without a gateway credential the call fails there, whatever the JWT.
+
+### Gateway authentication vs `jwt_validation`
+
+- They are separate checks on separate headers. With the IdP JWT only in `x-portkey-api-key`, gateway auth passes and `jwt_validation` fails `Missing Authorization header`.
+- With different tokens in the two headers (identity B as the gateway key, A in `Authorization`), the call succeeds and the upstream gets A's claims.
+- `headerKey: x-portkey-api-key` makes one JWT serve both checks.
+- Gateway authentication doesn't check `aud`.
+
+### Identity forwarding
+
+| `method` | Upstream receives |
+|---|---|
+| `claims_header` | `X-User-Claims`: JSON of the `include_claims` present in the token (missing ones silently left out) |
+| `jwt_header`, no `JWT_PRIVATE_KEY` | `X-User-JWT`: unsigned JSON of the claims, not a JWT |
+| `jwt_header`, gateway env `JWT_PRIVATE_KEY` set | `X-User-JWT`: RS256 JWT, `iss: portkey-mcp-gateway`, `exp` = `iat` + 300 s, only the `include_claims`; no `aud`, server or workspace claim. Public keys at `<gateway>/.well-known/jwks.json` (unauthenticated, 503 when no key is set) |
+| `bearer`, `header_name: x-fwd-token` | the user's original IdP token in `x-fwd-token` |
+
+- In no case does the upstream get the client's `x-portkey-*` headers. The header named by `headerKey` isn't forwarded either.
+- A client-sent `X-User-Claims` doesn't override the gateway's on the upstream request. This was tested with article `aigw-byo-guardrail-mcp`, which also covers what reaches a guardrail webhook: no verified claims.
+
+### Introspection
+
+- `introspectEndpoint` with `introspectClientId` / `introspectClientSecret` replaces the local JWKS checks.
+- The gateway posts **form-encoded** (`token=...`), as RFC 7662 specifies. The Portkey docs describe a JSON body, which Keycloak rejects (`Token not provided`).
+- Keycloak answers `active: false` unless the introspecting client is in the token's `aud`; the gateway then rejects every token with `Token is not active`. With the audience added, valid tokens pass.
+- Revocation: a token revoked at the IdP was still accepted 0, 11 and 21 seconds later and rejected from 32 seconds, with `introspectCacheMaxAge: 30`.
+
+Not tested: natural `exp` expiry, `headerPayloadMatch`, `regex` and `containsAll` match types, SaaS.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

@@ -1,0 +1,6 @@
+.DS_Store
+*.swp
+# Local-only files (secrets tend to hide here)
+*.local
+*.local.*
+.env
