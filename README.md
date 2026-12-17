@@ -19,6 +19,7 @@ Nothing is broken; configure around the differences:
 - **Audience:** gateway authentication doesn't check `aud`. To restrict a server to tokens meant for it, add `claimValues.aud {values: <audience>, matchType: contains}`.
 - **Introspection:** the introspecting client must be in the token's audience (Keycloak), and the endpoint must accept form-encoded requests. A revoked token stays valid for up to `introspectCacheMaxAge` seconds.
 - **Signed identity for the upstream:** `jwt_header` is signed only when the gateway has `JWT_PRIVATE_KEY` (PKCS#8 PEM) in its environment, a gateway-wide setting. The upstream then verifies it against `<gateway>/.well-known/jwks.json`. The token has no `aud`, server or workspace claim, so a token issued for one server is accepted by any upstream that trusts the same gateway, within its 5 minutes. Where the upstream needs to authorize per user itself, forward the user's own token with `method: bearer` and let the upstream check its audience and claims.
+- **Rotating `JWT_PRIVATE_KEY`:** the gateway reads it at startup only, so a new key needs a pod restart. If the key reaches the pod from a synced Secret (External Secrets, CSI), make sure the sync has happened *before* the restart, and that something actually triggers the restart (unchanged Helm values don't). The JWKS switches to the new key with no overlap, and its `kid` is the key's RFC 7638 thumbprint, so upstreams must re-fetch the JWKS on an unknown `kid`; headers signed with the old key (at most 300 s old) stop verifying once an upstream has the new JWKS.
 
 Example `configurations` (Keycloak realm `<realm-url>`; the static header is the upstream's own credential):
 
@@ -45,7 +46,7 @@ Set it with `airs-cli aigateway mcp integrations update <integration id> --file 
 
 - Hybrid gateway 2.27.0, Helm chart airs-gw-1.2.0, `SERVER_MODE=unified`; gateway authentication by the organisation's JWKS (the same Keycloak realm), so a client can use its IdP JWT as `x-portkey-api-key`.
 - Keycloak 26.7.5, client-credentials tokens: two clients with different `azp`, and test clients with a `groups` claim.
-- Upstream: an MCP server whose `whoami` tool returns the request headers it received (the probe server in article `aigw-byo-guardrail`, `mcp/server.py`).
+- Upstream: an MCP server whose `whoami` tool returns the request headers it received (the probe server in article `aigw-webhook-guardrail`, `mcp/server.py`).
 - Driver: [`probe.sh`](probe.sh), one fresh MCP session per case (initialize, notifications/initialized, tools/call `whoami`). The integration's configuration was replaced between runs.
 
 ## Findings
@@ -92,7 +93,7 @@ Tested 2026-10-14 against hybrid gateway 2.27.0 (chart airs-gw-1.2.0, unified mo
 | `bearer`, `header_name: x-fwd-token` | the user's original IdP token in `x-fwd-token` |
 
 - In no case does the upstream get the client's `x-portkey-*` headers. The header named by `headerKey` isn't forwarded either.
-- A client-sent `X-User-Claims` doesn't override the gateway's on the upstream request. This was tested with article `aigw-byo-guardrail-mcp`, which also covers what reaches a guardrail webhook: no verified claims.
+- A client-sent `X-User-Claims` doesn't override the gateway's on the upstream request. This was tested with article `aigw-webhook-guardrail`, which also covers what reaches a guardrail webhook: no verified claims.
 
 ### Introspection
 
@@ -102,6 +103,14 @@ Tested 2026-10-14 against hybrid gateway 2.27.0 (chart airs-gw-1.2.0, unified mo
 - Revocation: a token revoked at the IdP was still accepted 0, 11 and 21 seconds later and rejected from 32 seconds, with `introspectCacheMaxAge: 30`.
 
 Not tested: natural `exp` expiry, `headerPayloadMatch`, `regex` and `containsAll` match types, SaaS.
+
+**Tested 2026-12-17: `JWT_PRIVATE_KEY` rotation, gateway 2.36.0** (hybrid, AKS, chart airs-gw 1.2.1; key from Azure Key Vault through External Secrets into the env Secret).
+
+- Before rotation, `X-User-JWT` on the `jwt_header` path was an RS256 JWT whose header `kid` matched the single key in `<gateway>/.well-known/jwks.json`, `iss: portkey-mcp-gateway`, `exp` − `iat` = 300 s (as on 2.27.0).
+- A new key version in Key Vault changed nothing on its own: the synced Secret kept the old key until the next External Secrets refresh (hourly), and a `helm upgrade` with unchanged values didn't restart the pod. The JWKS kept the old `kid`.
+- After forcing the sync and restarting the pod, the JWKS went from the old key only to the new key only (polled every 2 s: old `kid` last seen at the old pod, new `kid` from the new pod, one failed request during the switch). No overlap period.
+- The `kid` equals the RFC 7638 JWK thumbprint (SHA-256) of the public key, not a version or a random id.
+- Not tested: an upstream that verifies `X-User-JWT` across the rotation (JWKS cache, refetch on unknown `kid`), and `X-User-JWT` from a session that started before the rotation.
 
 ## License
 
