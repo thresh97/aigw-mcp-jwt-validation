@@ -82,7 +82,7 @@ Tested 2026-10-14 against hybrid gateway 2.27.0 (chart airs-gw-1.2.0, unified mo
 - With different tokens in the two headers (identity B as the gateway key, A in `Authorization`), the call succeeds and the upstream gets A's claims.
 - `headerKey: x-portkey-api-key` makes one JWT serve both checks.
 - Gateway authentication doesn't check `aud`.
-- When a JWT is the gateway credential, the keys it is checked against are the org's JWT settings, or, on a hybrid gateway whose deployment registration sets `jwks` / `jwks_url` (newer releases, seen 2026-12-18 on 2.36.0, not tested by this article), that registration's instead. `jwt_validation` is unaffected: it uses the integration's own settings.
+- When a JWT is the gateway credential, the keys it is checked against are the org's JWT settings, or, on a hybrid gateway whose deployment registration sets `jwks` / `jwks_url` (newer releases, seen 2026-12-17 on 2.36.0, not tested by this article), that registration's instead. `jwt_validation` is unaffected: it uses the integration's own settings.
 
 ### Identity forwarding
 
