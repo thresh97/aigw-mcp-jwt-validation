@@ -40,7 +40,16 @@ Example `configurations` (Keycloak realm `<realm-url>`; the static header is the
 }
 ```
 
-Set it with `airs-cli aigateway mcp integrations update <integration id> --file <file>` (body `{"configurations": {...}}`). Changes reach the hybrid gateway in about 35 to 75 seconds.
+Set it with `airs-cli gateway mcp integrations update <integration id> --file <file>` (body `{"configurations": {...}}`). Changes reach the hybrid gateway in about 35 to 75 seconds.
+
+## Choosing the gateway credential
+
+Which JWT or key goes in `x-portkey-api-key` matters once `jwt_validation` checks a different header. The tested behavior is under Findings, in "Gateway credential plus the end user's JWT" and "Which fields name the end user" (2026-12-19, gateway 2.37.0).
+
+- **Recommended:** the app or agent authenticates with its own gateway credential (a workspace service key, or an agent's JWT from a client-credentials grant). The end user's JWT goes in `Authorization`, and the integration's `jwt_validation` checks it (issuer and JWKS, `aud`, `groups` as needed). Identity forwarding then gives the upstream the verified end user.
+- **Avoid:** another user's JWT as the gateway credential while `jwt_validation` checks a different user's JWT. The forwarded `X-User-JWT` then names two people: the IdP claims (`sub`, `email`, `groups`) belong to one, `user_id` and `username` to the other. No use case calls for it.
+- **In the upstream:** take the end user from the claims of the JWT `jwt_validation` checked (`sub`, `email`), not from `user_id` or `username`, which describe the gateway credential's record.
+- **Audit:** the gateway's request log shows the end user, not the app or agent behind the gateway credential. To know which app or agent acted, log it yourself, or read `user_id` and `username` in the forwarded `X-User-JWT` when the gateway credential is an agent JWT.
 
 ## Setup used
 

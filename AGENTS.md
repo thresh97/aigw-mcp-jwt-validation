@@ -5,7 +5,7 @@ Guidance for coding agents running or changing this repo. Read README.md first.
 ## What running this touches
 
 - **`probe.sh`** only makes requests: client-credentials token requests to the IdP and MCP JSON-RPC calls through the gateway. It creates nothing. It writes request and response files to `$OUT` (default `/tmp/mcp-jwt-out`, mode 700).
-- **Reproducing the findings** means changing an MCP integration's `configurations` in SCM (`airs-cli aigateway mcp integrations update`). That changes the server for everyone using it in every workspace it's granted to. Use an integration created for the test (name it `*-test-*`), not a shared one.
+- **Reproducing the findings** means changing an MCP integration's `configurations` in SCM (`airs-cli gateway mcp integrations update`). That changes the server for everyone using it in every workspace it's granted to. Use an integration created for the test (name it `*-test-*`), not a shared one.
 - **IdP:** the test clients and users need to exist (client credentials, a `groups` claim for the group cases). Create them in a realm you own.
 - **Gateway:** the signed `jwt_header` case needs `JWT_PRIVATE_KEY` in the hybrid gateway's environment. That redeploys a shared data plane: get the operator's go-ahead first and remove it afterwards.
 
