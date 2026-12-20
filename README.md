@@ -104,7 +104,8 @@ Tested 2026-10-14 against hybrid gateway 2.27.0 (chart airs-gw-1.2.0, unified mo
 | `claims_header` | `X-User-Claims`: JSON of the `include_claims` present for the caller (missing ones silently left out) |
 | `jwt_header`, no `JWT_PRIVATE_KEY` | `X-User-JWT`: unsigned JSON of the claims, not a JWT |
 | `jwt_header`, gateway env `JWT_PRIVATE_KEY` set | `X-User-JWT`: RS256 JWT, `iss: portkey-mcp-gateway`, `exp` = `iat` + 300 s by default (`jwt_expiry_seconds`, see below), only the `include_claims`; no `aud`, server or workspace claim. Public keys at `<gateway>/.well-known/jwks.json` (unauthenticated, 503 when no key is set) |
-| `bearer`, `header_name: x-fwd-token` | the user's original IdP token in `x-fwd-token` |
+| `bearer`, no `header_name` | `Authorization: Bearer <the caller's IdP token>` (RFC 6750 form) |
+| `bearer`, `header_name: x-fwd-token` | the caller's IdP token in `x-fwd-token`, without a `Bearer ` prefix; no `Authorization` |
 
 Tested 2026-12-19 against gateway 2.37.0 (hybrid), one integration per setting. Three JWTs are involved, named this way below: the **caller's JWT** (issued by the IdP, sent by the client as the gateway credential in `x-portkey-api-key`), the JWT **`jwt_validation` checks** (read from its `headerKey`; in these tests the same caller's JWT, `headerKey: x-portkey-api-key`), and the **forwarded `X-User-JWT`** (a new JWT the gateway signs for the upstream).
 
@@ -118,6 +119,7 @@ Tested 2026-12-19 against gateway 2.37.0 (hybrid), one integration per setting. 
 - **`include_claims` replaces the default set.** With `["workspace_id", "organisation_id"]` the forwarded `X-User-JWT` carried only those two plus `iss`, `iat`, `exp`. A field of the record outside the default set (`organisation_name`) can be selected. Names the record doesn't have (`groups`, without `jwt_validation`) and dotted paths (`_organisationDetails.id`) are left out without an error. `claims_header` applies the same selection to `X-User-Claims`.
 - **`jwt_expiry_seconds` sets the forwarded JWT's lifetime, but not reliably per integration.** `120` gave `exp` − `iat` = 120 on a freshly signed `X-User-JWT`. The gateway reuses a signed `X-User-JWT` whenever the selected claims have the same values, across integrations, until shortly before it expires: two integrations that forward the same claims for the same caller got one `X-User-JWT`, with the lifetime of whichever signed it first (seen in both orders). A different `include_claims` set gives each integration its own. The reuse follows the selected claim values only: a new caller's JWT with the same values got the `X-User-JWT` signed for the previous one.
 - **`bearer` with `header_name: X-Fwd-Token`:** the caller's JWT, as sent and without a `Bearer ` prefix, in `X-Fwd-Token`; no `Authorization`, `X-User-JWT` or `X-User-Claims`.
+- **`bearer` without `header_name`** (tested 2026-12-20, gateway 2.37.0, same caller and upstream): `Authorization: Bearer <caller's JWT>`, the caller's JWT unchanged (same length and hash); no `X-Fwd-Token`, `X-User-JWT` or `X-User-Claims`. The 2026-12-19 `header_name` setting, run again alongside, gave the same result as before.
 - Each setting sent exactly one identity header, and SCM stored every `user_identity_forwarding` block as sent (including `jwt_expiry_seconds` and `header_name`).
 
 - In no case does the upstream get the client's `x-portkey-*` headers. The header named by `headerKey` isn't forwarded either.

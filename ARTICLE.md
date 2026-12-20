@@ -5,7 +5,7 @@ area: aigw
 type: behavior            # guide | behavior | capability | limitation | workaround | position
 status: verified          # verified | reported | stale | superseded | retracted
 visibility: public        # internal | public
-verified: 2026-12-19      # YYYY-MM-DD: date of the newest private evidence folder; empty if never tested
+verified: 2026-12-20      # YYYY-MM-DD: date of the newest private evidence folder; empty if never tested
 versions:                 # component: version, as confirmed by that evidence
   aigw-image: 2.27.0
   aigw-chart: airs-gw-1.2.0
